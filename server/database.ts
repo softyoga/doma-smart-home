@@ -221,6 +221,22 @@ export function seedDatabase(db: DatabaseSync, production: boolean) {
       const {ADMIN_EMAIL: email, ADMIN_PASSWORD: password} = process.env;
       if (!email || !password || password.length < 10 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('First production start requires valid ADMIN_EMAIL and ADMIN_PASSWORD (at least 10 characters).');
       makeUser('Администратор',email.trim().toLowerCase(),password,'admin');
+    } else {
+      // Production: ADMIN_EMAIL/ADMIN_PASSWORD stay the source of truth for the admin login.
+      const {ADMIN_EMAIL: rawEmail, ADMIN_PASSWORD: password} = process.env;
+      const email=rawEmail?.trim().toLowerCase();
+      if (email && password && password.length >= 10 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        const account=db.prepare('SELECT id,password_hash,role FROM users WHERE email=?').get(email) as Row|undefined;
+        if (!account) makeUser('Администратор',email,password,'admin');
+        else {
+          const [algorithm,salt,key]=String(account.password_hash).split('$');
+          const same=algorithm==='scrypt'&&!!salt&&!!key&&(()=>{const e=Buffer.from(key,'hex'),a=scryptSync(password,salt,64);return e.length===a.length&&timingSafeEqual(e,a);})();
+          if (!same||account.role!=='admin') {
+            db.prepare("UPDATE users SET password_hash=?,role='admin' WHERE id=?").run(syncPassword(password),account.id);
+            db.prepare('DELETE FROM sessions WHERE user_id=?').run(account.id);
+          }
+        }
+      }
     }
   });
 }
